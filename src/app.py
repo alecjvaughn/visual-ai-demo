@@ -1,6 +1,5 @@
 import os
 from flask import Flask, request, jsonify, send_from_directory
-import requests
 from google.cloud import firestore
 import asyncio
 from playwright.async_api import async_playwright
@@ -13,8 +12,6 @@ db = firestore.Client()
 # CONFIGURATION (Store these in Google Secret Manager, not code)
 # NOTE: You would need to add GEMINI_API_KEY to your environment variables
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-MAILGUN_DOMAIN = os.environ.get("MAILGUN_DOMAIN")
-MAILGUN_API_KEY = os.environ.get("MAILGUN_API_KEY")
 
 # Configure the Gemini client
 genai.configure(api_key=GEMINI_API_KEY)
@@ -27,48 +24,6 @@ def home():
 @app.route('/app')
 def serve_app():
     return send_from_directory('public', 'index.html')
-
-@app.route('/send', methods=['POST'])
-def send_email():
-    """
-    Replaces SMTP Sending.
-    Accepts JSON payload from your frontend and relays via API.
-    """
-    data = request.json
-    
-    # 1. Send via Relay (Bypasses Port 25 Block)
-    response = requests.post(
-        f"https://api.mailgun.net/v3/{MAILGUN_DOMAIN}/messages",
-        auth=("api", MAILGUN_API_KEY),
-        data={"from": f"Admin <mail@{MAILGUN_DOMAIN}>",
-              "to": data['to'],
-              "subject": data['subject'],
-              "text": data['body']}
-    )
-    
-    return jsonify({"status": "sent", "provider_response": response.status_code})
-
-@app.route('/incoming', methods=['POST'])
-def receive_email():
-    """
-    Replaces IMAP/POP3.
-    Receives parsed email JSON via Webhook from Mailgun/SendGrid.
-    """
-    # 1. Parse the incoming webhook data
-    sender = request.form.get('sender')
-    subject = request.form.get('subject')
-    body_plain = request.form.get('body-plain')
-
-    # 2. Store in Firestore (Replaces Maildir storage)
-    doc_ref = db.collection('inbox').document()
-    doc_ref.set({
-        'from': sender,
-        'subject': subject,
-        'body': body_plain,
-        'received_at': firestore.SERVER_TIMESTAMP
-    })
-
-    return "Email Received and Stored", 200
 
 async def _extract_data_with_visual_ai(url: str, task_prompt: str) -> dict:
     """
