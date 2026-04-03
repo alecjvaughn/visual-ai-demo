@@ -1,4 +1,5 @@
-_temp_
+sbx/
+.venv/
 node_modules/
 infrastructure/.terraform/
 infrastructure/.terraform.lock.hcl
@@ -6,3 +7,6 @@ infrastructure/secrets
 .env*
 *.tfstate
 *.tfstate.*
+__pycache__/
+*.pyc
+.DS_Store
