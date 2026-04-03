@@ -78,12 +78,14 @@ async def extract_job_info():
     """
     data = request.json
     url = data.get('url')
+    # The 'task' could be a multi-step instruction for a more advanced agent
+    task = data.get('task', 'Extract job posting information from this page.')
 
     if not url:
         return jsonify({"error": "URL is required"}), 400
 
     try:
-        # 1. Use a headless browser to take a screenshot
+        # 1. PERCEIVE: Use a headless browser to take a screenshot of the current state
         async with async_playwright() as p:
             browser = await p.chromium.launch()
             page = await browser.new_page()
@@ -91,32 +93,36 @@ async def extract_job_info():
             screenshot_bytes = await page.screenshot(full_page=True)
             await browser.close()
 
-        # 2. Prepare the prompt and image for the AI model
+        # 2. DECIDE: Prepare a goal-oriented prompt for the AI model
         model = genai.GenerativeModel('gemini-pro-vision')
-        prompt = """
-        From this screenshot of a job posting, identify and extract the following details:
-        - job_title
-        - company_name
-        - location
-        - job_description (the full text)
-        
-        Return the data as a clean JSON object. If a field is not found, use null.
+        prompt = f"""
+        You are a web automation agent. Your high-level goal is: "{task}"
+        Based on the provided screenshot, what is the single next action to take to progress towards this goal?
+
+        Your possible actions are:
+        1. CLICK: If you need to click a link, button, or other element.
+        2. TYPE: If you need to enter text into a form field.
+        3. EXTRACT: If the information required by the goal is fully visible on the page.
+
+        Respond with a single JSON object describing the action.
+        - For CLICK: {{"action": "CLICK", "target_description": "A clear, unique description of the element to click. e.g., 'the link with text `Careers` in the header.'"}}
+        - For TYPE: {{"action": "TYPE", "target_description": "Description of the input field", "text_to_type": "The text you want to enter."}}
+        - For EXTRACT: {{"action": "EXTRACT", "data": {{"job_title": "...", "company_name": "...", "location": "...", "job_description": "..."}}}}
         """
 
-        # 3. Send the request to the Gemini API
+        # Get the AI's decision
         response = await model.generate_content_async([prompt, {'mime_type': 'image/png', 'data': screenshot_bytes}])
 
-        # 4. Clean and parse the JSON response from the model
-        # The model returns the JSON inside a markdown code block, so we clean it up.
+        # 4. Clean and parse the AI's decision from its response
         cleaned_response = response.text.strip().replace("```json", "").replace("```", "")
-        extracted_data = json.loads(cleaned_response)
+        action_plan = json.loads(cleaned_response)
 
-        # Here you could save the extracted_data to Firestore
-        # For example:
-        # doc_ref = db.collection('job_postings').document()
-        # doc_ref.set(extracted_data)
+        # 5. ACT (Conceptual): In a real agent, you would now execute this action.
+        # For this example, we return the AI's plan to the client.
+        # The client-side or another service would then use Playwright to execute the action
+        # and loop back, sending a new screenshot.
 
-        return jsonify({"status": "success", "data": extracted_data})
+        return jsonify({"status": "action_required", "plan": action_plan})
 
     except Exception as e:
         print(f"An error occurred: {e}")
