@@ -2,7 +2,7 @@ import os
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
-from google.cloud import firestore
+from google.cloud import secretmanager
 from playwright.async_api import async_playwright
 import google.generativeai as genai
 import json
@@ -10,16 +10,37 @@ from pathlib import Path
 
 app = FastAPI()
 
-# This is not used in the current app but is kept for future use.
-# db = firestore.Client()
+def get_gemini_api_key() -> str | None:
+    """
+    Retrieves the Gemini API key from Google Secret Manager.
+    Falls back to an environment variable for local development if needed.
+    """
+    try:
+        project_id = os.environ.get("GOOGLE_CLOUD_PROJECT")
+        if not project_id:
+            print("WARNING: GOOGLE_CLOUD_PROJECT not set. Falling back to GEMINI_API_KEY env var.")
+            api_key = os.environ.get("GEMINI_API_KEY")
+            if not api_key:
+                raise ValueError("Neither GOOGLE_CLOUD_PROJECT nor GEMINI_API_KEY env vars are set.")
+            return api_key
 
-# CONFIGURATION (Store these in Google Secret Manager, not code)
-# NOTE: You would need to add GEMINI_API_KEY to your environment variables
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+        client = secretmanager.SecretManagerServiceClient()
+        name = f"projects/{project_id}/secrets/gemini-api-key/versions/latest"
+        response = client.access_secret_version(name=name)
+        return response.payload.data.decode("UTF-8")
+    except Exception as e:
+        print(f"FATAL: Could not load GEMINI_API_KEY. AI features will not work. Error: {e}")
+        return None
+
+# --- CONFIGURATION ---
 APP_DIR = Path(__file__).parent
+GEMINI_API_KEY = get_gemini_api_key()
 
 # Configure the Gemini client
-genai.configure(api_key=GEMINI_API_KEY)
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
+else:
+    print("WARNING: Gemini API key is not configured. AI-related endpoints will fail.")
 
 # Pydantic models for request body validation
 class UrlPayload(BaseModel):
