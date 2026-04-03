@@ -70,6 +70,40 @@ def receive_email():
 
     return "Email Received and Stored", 200
 
+async def _extract_data_with_visual_ai(url: str, task_prompt: str) -> dict:
+    """
+    A helper function to perform the visual extraction.
+    Navigates to a URL, takes a screenshot, and asks Gemini Vision to extract data.
+    """
+    # 1. PERCEIVE: Use a headless browser to take a screenshot
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        page = await browser.new_page()
+        await page.goto(url, wait_until="networkidle")
+        screenshot_bytes = await page.screenshot(full_page=True)
+        await browser.close()
+
+    # 2. DECIDE/EXTRACT: Prepare the prompt for the vision model
+    model = genai.GenerativeModel('gemini-pro-vision')
+
+    # 3. Get the AI's response
+    response = await model.generate_content_async([task_prompt, {'mime_type': 'image/png', 'data': screenshot_bytes}])
+
+    # 4. Clean and parse the JSON response from the model
+    cleaned_response = response.text.strip().replace("```json", "").replace("```", "")
+    return json.loads(cleaned_response)
+
+
+EXTRACT_JOB_PROMPT = """
+From this screenshot of a job posting, identify and extract the following details:
+- job_title
+- company_name
+- location
+- job_description (the full text)
+
+Return the data as a clean JSON object. If a field is not found, use null.
+"""
+
 @app.route('/extract-job-info', methods=['POST'])
 async def extract_job_info():
     """
@@ -78,55 +112,72 @@ async def extract_job_info():
     """
     data = request.json
     url = data.get('url')
-    # The 'task' could be a multi-step instruction for a more advanced agent
-    task = data.get('task', 'Extract job posting information from this page.')
 
     if not url:
         return jsonify({"error": "URL is required"}), 400
 
     try:
-        # 1. PERCEIVE: Use a headless browser to take a screenshot of the current state
-        async with async_playwright() as p:
-            browser = await p.chromium.launch()
-            page = await browser.new_page()
-            await page.goto(url, wait_until="networkidle")
-            screenshot_bytes = await page.screenshot(full_page=True)
-            await browser.close()
-
-        # 2. DECIDE: Prepare a goal-oriented prompt for the AI model
-        model = genai.GenerativeModel('gemini-pro-vision')
-        prompt = f"""
-        You are a web automation agent. Your high-level goal is: "{task}"
-        Based on the provided screenshot, what is the single next action to take to progress towards this goal?
-
-        Your possible actions are:
-        1. CLICK: If you need to click a link, button, or other element.
-        2. TYPE: If you need to enter text into a form field.
-        3. EXTRACT: If the information required by the goal is fully visible on the page.
-
-        Respond with a single JSON object describing the action.
-        - For CLICK: {{"action": "CLICK", "target_description": "A clear, unique description of the element to click. e.g., 'the link with text `Careers` in the header.'"}}
-        - For TYPE: {{"action": "TYPE", "target_description": "Description of the input field", "text_to_type": "The text you want to enter."}}
-        - For EXTRACT: {{"action": "EXTRACT", "data": {{"job_title": "...", "company_name": "...", "location": "...", "job_description": "..."}}}}
-        """
-
-        # Get the AI's decision
-        response = await model.generate_content_async([prompt, {'mime_type': 'image/png', 'data': screenshot_bytes}])
-
-        # 4. Clean and parse the AI's decision from its response
-        cleaned_response = response.text.strip().replace("```json", "").replace("```", "")
-        action_plan = json.loads(cleaned_response)
-
-        # 5. ACT (Conceptual): In a real agent, you would now execute this action.
-        # For this example, we return the AI's plan to the client.
-        # The client-side or another service would then use Playwright to execute the action
-        # and loop back, sending a new screenshot.
-
-        return jsonify({"status": "action_required", "plan": action_plan})
+        # Call the refactored helper function to get job data
+        extracted_data = await _extract_data_with_visual_ai(url, EXTRACT_JOB_PROMPT)
+        return jsonify({"status": "success", "data": extracted_data})
 
     except Exception as e:
         print(f"An error occurred: {e}")
         return jsonify({"error": "Failed to extract information", "details": str(e)}), 500
+
+@app.route('/analyze-job-fit', methods=['POST'])
+async def analyze_job_fit():
+    """
+    Accepts a job URL and a user profile, extracts job info,
+    and uses an AI to analyze the fit.
+    """
+    data = request.json
+    url = data.get('url')
+    profile_text = data.get('profile_text') # e.g., the text from a resume
+
+    if not url or not profile_text:
+        return jsonify({"error": "URL and profile_text are required"}), 400
+
+    try:
+        # === STEP 1: Extract job data using the visual AI helper ===
+        job_data = await _extract_data_with_visual_ai(url, EXTRACT_JOB_PROMPT)
+        job_description = job_data.get('job_description', '')
+
+        if not job_description:
+            return jsonify({"error": "Could not extract a job description from the URL."}), 400
+
+        # === STEP 2: Reason about the fit using a text-based AI ===
+        model = genai.GenerativeModel('gemini-pro')
+        analysis_prompt = f"""
+        You are an expert career coach and resume analyst. Your task is to analyze a job description against a candidate's profile and determine the fit.
+
+        **Candidate Profile:**
+        ---
+        {profile_text}
+        ---
+
+        **Job Description:**
+        ---
+        {job_description}
+        ---
+
+        **Analysis Instructions:**
+        1.  **Compare Skills & Experience:** Analyze how the candidate's skills and experience align with the job requirements.
+        2.  **Provide a Fit Score:** Give a numerical score from 0 to 100.
+        3.  **List Pros and Cons:** List key reasons for and against the candidate being a good fit.
+        4.  **Make a Recommendation:** Recommend "APPLY" or "SKIP".
+
+        **Output Format:** Respond with a single, clean JSON object with the structure:
+        {{"fit_score": <number>, "pros": ["<string>"], "cons": ["<string>"], "recommendation": "<APPLY|SKIP>", "summary": "<A brief one-sentence summary>"}}
+        """
+        response = await model.generate_content_async(analysis_prompt)
+        analysis_result = json.loads(response.text)
+
+        return jsonify({"status": "success", "analysis": analysis_result})
+
+    except Exception as e:
+        print(f"An error occurred during analysis: {e}")
+        return jsonify({"error": "Failed to analyze job fit", "details": str(e)}), 500
 
 
 if __name__ == "__main__":
