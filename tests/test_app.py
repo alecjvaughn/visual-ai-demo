@@ -4,18 +4,15 @@ import json
 from app import app, EXTRACT_JOB_PROMPT
 
 import httpx
-from asgiref.wsgi import WsgiToAsgi
 # Mark all tests in this module as asyncio, as we are testing async Flask endpoints
 pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def client():
     """A test client for the app."""
-    app.config['TESTING'] = True
-    # Wrap the WSGI app (Flask) to make it an ASGI app for httpx
-    asgi_app = WsgiToAsgi(app)
-    # Use the recommended explicit transport style for httpx
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=asgi_app), base_url="http://test")
+    # With a native ASGI app like FastAPI, no wrapper is needed.
+    # httpx can interface with it directly.
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 async def test_extract_job_info_success(client):
     """Test successful extraction from /extract-job-info."""
@@ -31,10 +28,11 @@ async def test_extract_job_info_success(client):
 
 async def test_extract_job_info_no_url(client):
     """Test /extract-job-info failure when URL is missing."""
-    response = await client.post('/extract-job-info', json={})
-    assert response.status_code == 400
+    response = await client.post('/extract-job-info', json={"other_field": "value"})
+    assert response.status_code == 422  # FastAPI uses 422 for validation errors
     data = response.json()
-    assert 'URL is required' in data['error']
+    assert data['detail'][0]['type'] == 'missing'
+    assert data['detail'][0]['loc'] == ['body', 'url']
 
 async def test_extract_job_info_exception(client):
     """Test /extract-job-info failure on internal exception."""
@@ -75,16 +73,18 @@ async def test_analyze_job_fit_success(client):
 async def test_analyze_job_fit_no_url_or_profile(client):
     """Test /analyze-job-fit failure when URL or profile is missing."""
     # Case 1: Missing profile_text
-    response_no_profile = await client.post('/analyze-job-fit', json={'url': 'http://example.com'})
-    assert response_no_profile.status_code == 400
+    response_no_profile = await client.post('/analyze-job-fit', json={'url': 'http://example.com'}) 
+    assert response_no_profile.status_code == 422
     data_no_profile = response_no_profile.json()
-    assert 'URL and profile_text are required' in data_no_profile['error']
+    assert data_no_profile['detail'][0]['type'] == 'missing'
+    assert data_no_profile['detail'][0]['loc'] == ['body', 'profile_text']
 
     # Case 2: Missing url
     response_no_url = await client.post('/analyze-job-fit', json={'profile_text': 'My profile'})
-    assert response_no_url.status_code == 400
+    assert response_no_url.status_code == 422
     data_no_url = response_no_url.json()
-    assert 'URL and profile_text are required' in data_no_url['error']
+    assert data_no_url['detail'][0]['type'] == 'missing'
+    assert data_no_url['detail'][0]['loc'] == ['body', 'url']
 
 async def test_analyze_job_fit_no_description_extracted(client):
     """Test /analyze-job-fit when visual extraction fails to find a description."""
