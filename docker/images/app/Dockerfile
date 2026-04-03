@@ -8,7 +8,10 @@ COPY --chown=secureuser:pipeline src/requirements.txt .
 
 # 3. Install Libraries
 # Install Flask, Gunicorn, Requests, Firestore (User Mode)
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt && \
+    # Install the browser binaries needed by Playwright.
+    # This must be done after `pip install playwright`.
+    playwright install chromium
 
 # 4. Application Logic
 # Copy the actual source code (app.py) and any static files (e.g., public/) into the image
@@ -21,5 +24,5 @@ ENV PORT=8080
 EXPOSE 8080
 
 # 6. Entrypoint
-# Start the Gunicorn server binding to the correct port
-CMD ["gunicorn", "--bind", ":8080", "--workers", "1", "--threads", "8", "app:app"]
+# Start Gunicorn with the Uvicorn worker for an ASGI app like FastAPI.
+CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", "--bind", "0.0.0.0:8080", "app:app"]

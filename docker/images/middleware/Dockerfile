@@ -4,11 +4,18 @@ FROM local/root_base:latest AS python_middleware
 
 # 2. Install Runtime Dependencies
 # Install Python 3, pip, and venv (standard for Debian 12+)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
     python3 \
-    python3-pip \
-    python3-venv \
-    && rm -rf /var/lib/apt/lists/*
+    py3-pip \
+    # Add system dependencies required by Playwright/Chromium on Alpine
+    chromium \
+    nss \
+    freetype \
+    harfbuzz \
+    json-glib \
+    libstdc++ \
+    dbus \
+    ttf-freefont
 
 # 3. Environment Configuration
 # Prevent Python from writing .pyc files and buffering stdout (best for logs)
